@@ -1,0 +1,35 @@
+# Web framework
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+
+# Database
+sqlalchemy>=2.0.0
+alembic>=1.13.0
+psycopg2-binary>=2.9.9
+
+# Validation & settings
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+email-validator>=2.1.0
+
+# Auth & security
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+# passlib 1.7.x reads bcrypt.__about__.__version__, removed in bcrypt>=4.1 — pin below it
+# so password hashing (register/login) works at runtime.
+bcrypt<4.1
+python-multipart>=0.0.6
+
+# External services
+httpx>=0.26.0
+stripe>=8.0.0
+boto3>=1.34.0
+
+# Testing
+pytest>=8.0.0
+pytest-cov>=4.1.0
+pytest-asyncio>=0.23.0
+
+# Tooling
+ruff>=0.2.0
+mypy>=1.8.0
