@@ -37,8 +37,9 @@ async def create_scan(
     db: Session = Depends(get_db),
 ) -> ScanResponse:
     """Upload a meal photo, enforce quota, run the pipeline, return the scan."""
-    # Enforce the free-tier daily cap before any (paid) vision call.
-    quota_service.enforce_scan_cap(db, current_user.id)
+    # Enforce the free-tier daily cap before any (paid) vision call. The
+    # returned status also tells us the tier, which picks the vision model.
+    quota = quota_service.enforce_scan_cap(db, current_user.id)
 
     content_type = image.content_type or "application/octet-stream"
     if content_type not in _ALLOWED_IMAGE_TYPES:
@@ -55,6 +56,7 @@ async def create_scan(
         user_id=current_user.id,
         image_bytes=image_bytes,
         mime_type=content_type,
+        premium=quota.unlimited,
     )
     return scan_service.to_response(scan)
 

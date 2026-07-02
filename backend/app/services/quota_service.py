@@ -90,15 +90,16 @@ def remaining_scans(db: Session, user_id: int) -> int | None:
     return get_quota_status(db, user_id).remaining
 
 
-def enforce_scan_cap(db: Session, user_id: int) -> None:
+def enforce_scan_cap(db: Session, user_id: int) -> QuotaStatus:
     """Raise :class:`ForbiddenError` if the user has hit their daily cap.
 
     Called by the scan router before invoking the (paid) vision pipeline.
-    No-op for paid/unlimited users.
+    No-op for paid/unlimited users. Returns the computed status so callers
+    can reuse it (e.g. to pick the vision model tier) without re-querying.
     """
     status = get_quota_status(db, user_id)
     if status.unlimited:
-        return
+        return status
     if status.remaining is not None and status.remaining <= 0:
         logger.info(
             "Scan cap reached for user id=%s (used=%s cap=%s)",
@@ -109,3 +110,4 @@ def enforce_scan_cap(db: Session, user_id: int) -> None:
         raise ForbiddenError(
             "Daily scan limit reached. Upgrade for unlimited scans."
         )
+    return status

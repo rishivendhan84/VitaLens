@@ -105,6 +105,16 @@ TestSessionLocal = sessionmaker(
 )
 
 
+@pytest.fixture(autouse=True)
+def _clear_nutrition_cache() -> Iterator[None]:
+    """Reset the process-wide nutrition lookup cache around every test."""
+    from app.services.nutrition_service import clear_nutrition_cache
+
+    clear_nutrition_cache()
+    yield
+    clear_nutrition_cache()
+
+
 @pytest.fixture
 def db() -> Iterator[Session]:
     """Provide a clean schema + session for each test, dropping tables after."""

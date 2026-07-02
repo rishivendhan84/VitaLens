@@ -1,11 +1,14 @@
 """Scan service: orchestrate the hybrid vision -> nutrition -> macro pipeline.
 
 Pipeline (per the PRP, never trust the LLM for macros):
-  1. vision_service: image bytes -> [{name, estimated_portion}]
-  2. nutrition_service: each name -> USDA fdc_id + base macros
-  3. macro_service: effective = base x estimated_portion x portion_multiplier
-  4. persist Scan + FoodItems with DB-grounded totals + raw_llm_response
-  5. maintain per-day DailyLog aggregates
+  1. image_service: downscale/re-encode the photo for latency + token cost
+  2. vision_service: image bytes -> [{name, estimated_portion}]
+     (premium model for paid users when configured)
+  3. nutrition_service: each unique name -> provider id + base macros,
+     looked up concurrently
+  4. macro_service: effective = base x estimated_portion x portion_multiplier
+  5. persist Scan + FoodItems with DB-grounded totals + raw_llm_response
+  6. maintain per-day DailyLog aggregates
 
 Also handles portion corrections, listing, retrieval, and deletion, keeping
 both scan totals and DailyLog aggregates consistent.
@@ -13,6 +16,7 @@ both scan totals and DailyLog aggregates consistent.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import asdict
 from datetime import date, datetime, timezone
@@ -25,7 +29,8 @@ from app.models.food_item import FoodItem
 from app.models.scan import Scan, ScanStatus
 from app.schemas.scan import FoodItemResponse, ScanResponse
 from app.services import macro_service
-from app.services.nutrition_service import NutritionService
+from app.services.image_service import optimize_for_vision
+from app.services.nutrition_service import NutritionMacros, NutritionService
 from app.services.vision_service import IdentifiedFood, VisionService
 
 logger = logging.getLogger("vitalens.services.scan")
@@ -42,15 +47,19 @@ async def create_scan(
     mime_type: str = "image/jpeg",
     vision_service: VisionService | None = None,
     nutrition_service: NutritionService | None = None,
+    premium: bool = False,
 ) -> Scan:
     """Run the full pipeline and persist a complete Scan with FoodItems.
 
-    Services are injectable for testing; defaults are constructed from settings.
-    On any pipeline failure the scan is persisted with ``status=failed`` and the
-    error re-raised.
+    Services are injectable for testing; defaults are constructed from settings
+    (``premium=True`` selects the premium vision model when configured). On any
+    pipeline failure the scan is persisted with ``status=failed`` and the error
+    re-raised.
     """
-    vision = vision_service or VisionService()
+    vision = vision_service or VisionService.for_tier(premium)
     nutrition = nutrition_service or NutritionService()
+
+    image_bytes, mime_type = optimize_for_vision(image_bytes, mime_type)
 
     scan = Scan(
         user_id=user_id,
@@ -71,9 +80,11 @@ async def create_scan(
             "provider": vision.provider,
         }
 
+        macros_by_name = await _lookup_macros(nutrition, foods)
+
         items: list[FoodItem] = []
         for food in foods:
-            macros = await nutrition.lookup(food.name)
+            macros = macros_by_name[food.name.strip().lower()]
             item = FoodItem(
                 scan_id=scan.id,
                 name=food.name,
@@ -116,6 +127,25 @@ async def create_scan(
         db.commit()
         logger.exception("Scan pipeline failed for user id=%s", user_id)
         raise
+
+
+async def _lookup_macros(
+    nutrition: NutritionService, foods: list[IdentifiedFood]
+) -> dict[str, NutritionMacros]:
+    """Resolve macros for each unique food name concurrently.
+
+    Multi-item meals (the common case) hit the nutrition provider in parallel
+    instead of serially, so scan latency is bounded by the slowest single
+    lookup rather than their sum. Names are deduplicated first so repeated
+    items cost one call.
+    """
+    unique: dict[str, str] = {}
+    for food in foods:
+        unique.setdefault(food.name.strip().lower(), food.name)
+    results = await asyncio.gather(
+        *(nutrition.lookup(name) for name in unique.values())
+    )
+    return dict(zip(unique.keys(), results))
 
 
 # --------------------------------------------------------------------------- #

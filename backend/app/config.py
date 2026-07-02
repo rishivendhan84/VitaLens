@@ -36,13 +36,31 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
 
-    # --- Vision LLM (cheap model for all scans) ---
+    # --- Vision LLM (cheap model for free-tier scans) ---
     VISION_PROVIDER: str = "gemini"  # gemini | openai | anthropic
     VISION_API_KEY: str = ""
     VISION_MODEL: str = "gemini-1.5-flash"
 
-    # --- Nutrition database (USDA FoodData Central) ---
+    # --- Vision LLM premium tier (paid scans; falls back to the cheap model
+    # when VISION_MODEL_PREMIUM is unset so a single-key setup keeps working) ---
+    VISION_PROVIDER_PREMIUM: str = ""  # empty => same as VISION_PROVIDER
+    VISION_API_KEY_PREMIUM: str = ""  # empty => same as VISION_API_KEY
+    VISION_MODEL_PREMIUM: str = ""  # empty => premium tier disabled
+
+    # --- Vision image preprocessing (latency + token cost) ---
+    VISION_MAX_IMAGE_DIM: int = 1280  # longest edge sent to the vision LLM
+    VISION_JPEG_QUALITY: int = 85
+
+    # --- Nutrition data (primary provider + USDA fallback) ---
+    NUTRITION_PROVIDER: str = "usda"  # usda | nutritionix
     USDA_FDC_API_KEY: str = ""
+    NUTRITIONIX_APP_ID: str = ""
+    NUTRITIONIX_API_KEY: str = ""
+    NUTRITION_CACHE_TTL_SECONDS: int = 21600  # 6h shared lookup cache
+    NUTRITION_CACHE_MAX_ENTRIES: int = 4096
+
+    # --- External HTTP resilience ---
+    EXTERNAL_MAX_RETRIES: int = 2  # retries on 429/5xx/transport errors
 
     # --- Object storage (meal images + retention) ---
     STORAGE_BUCKET: str = "vitalens-meals"

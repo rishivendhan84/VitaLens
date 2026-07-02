@@ -25,6 +25,9 @@ httpx>=0.26.0
 stripe>=8.0.0
 boto3>=1.34.0
 
+# Image preprocessing (downscale meal photos before the vision LLM call)
+pillow>=10.2.0
+
 # Testing
 pytest>=8.0.0
 pytest-cov>=4.1.0

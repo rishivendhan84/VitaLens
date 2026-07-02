@@ -29,8 +29,8 @@ VitaLens is a web-first freemium SaaS. A user photographs their food, a fast vis
 | **Frontend** | React 18 · TypeScript · Vite · Tailwind CSS · Framer Motion · TanStack Query |
 | **Database** | PostgreSQL 15 |
 | **Auth** | JWT (python-jose) + bcrypt · Google OAuth |
-| **Vision** | Pluggable vision LLM (default `gemini-1.5-flash`) with structured JSON output |
-| **Nutrition data** | USDA FoodData Central (upgrade path: Nutritionix / Edamam) |
+| **Vision** | Pluggable vision LLM (Gemini / OpenAI / Anthropic) with structured JSON output; cheap model for free scans, optional premium model for paid scans |
+| **Nutrition data** | Nutritionix (branded + restaurant foods) with automatic USDA FoodData Central fallback, or USDA-only |
 | **Payments** | Stripe |
 | **Storage** | S3-compatible object storage (boto3) for meal images, with retention policy |
 | **Deploy** | Docker · docker-compose · GitHub Actions CI |
@@ -111,6 +111,15 @@ cp .env.example .env
 
 Key variables (see [.env.example](.env.example) for the full list): `DATABASE_URL`, `SECRET_KEY`, `VISION_PROVIDER` / `VISION_API_KEY` / `VISION_MODEL`, `USDA_FDC_API_KEY`, `STRIPE_SECRET_KEY`, `FREE_TIER_DAILY_SCAN_CAP`, `VITE_API_URL`.
 
+#### External API keys (food analysis)
+
+| Key | Required? | What it buys |
+|-----|-----------|--------------|
+| `VISION_API_KEY` | **Yes** | Food identification + portion estimation on every scan (default: Gemini Flash — cheap, fast). |
+| `USDA_FDC_API_KEY` | **Yes** (free at [fdc.nal.usda.gov](https://fdc.nal.usda.gov/api-key-signup.html)) | Macro grounding for generic foods; also the fallback provider. |
+| `NUTRITIONIX_APP_ID` / `NUTRITIONIX_API_KEY` | Recommended for production | Branded + restaurant food coverage and better name matching. Set `NUTRITION_PROVIDER=nutritionix`; USDA remains the automatic fallback on any error or miss. |
+| `VISION_MODEL_PREMIUM` (+ optional `VISION_PROVIDER_PREMIUM` / `VISION_API_KEY_PREMIUM`) | Optional | A stronger vision model (e.g. `claude-sonnet-5` or `gpt-4o`) used **only for paid-tier scans**; free scans always stay on the cheap model. |
+
 ### 2. Run with Docker (recommended)
 
 ```bash
@@ -162,14 +171,25 @@ npm run build
 
 ```
 Photo
+  → Image optimizer   downscale/re-encode (Pillow) → 5–20x smaller payload
   → Vision LLM        identify foods + estimate portions → strict JSON
-  → Nutrition DB      map each food to real macro values (USDA FDC)
+                      (premium model for paid users when configured)
+  → Nutrition DB      map each food to real macro values, all items in parallel
+                      (Nutritionix → USDA fallback, shared TTL cache)
   → Macro service     multiply by estimated portion
   → Editable result   user adjusts portions; macros recalc live
   → Daily diary       logged; trends/coaching update in the background
 ```
 
 Grounding macros in a database rather than trusting LLM arithmetic is more accurate, cheaper per scan (~$0.001–$0.005), and more defensible. Details in [project_brief.md](project_brief.md).
+
+**Performance engineering** (scan latency is the product):
+
+- **Image preprocessing** — uploads are downscaled to `VISION_MAX_IMAGE_DIM` and re-encoded as JPEG before the vision call, cutting upload + inference time and token cost with no recognition loss ([image_service.py](backend/app/services/image_service.py)).
+- **Parallel nutrition lookups** — a multi-item meal resolves all unique foods concurrently, so latency is the slowest lookup, not the sum ([scan_service.py](backend/app/services/scan_service.py)).
+- **Shared lookup cache** — food names repeat heavily across users; a process-wide TTL cache means "chicken breast" costs one upstream call per few hours ([nutrition_service.py](backend/app/services/nutrition_service.py)).
+- **Pooled, retrying HTTP** — one keep-alive connection pool for all providers plus exponential-backoff retries on 429/5xx/transport errors ([http_utils.py](backend/app/services/http_utils.py)).
+- **Graceful degradation** — Nutritionix outages fall back to USDA; undecodable images pass through unoptimized; a provider hiccup retries before failing the scan.
 
 ---
 

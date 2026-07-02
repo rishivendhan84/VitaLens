@@ -7,6 +7,11 @@ The provider call is abstracted behind :class:`VisionService` so tests can mock
 either the HTTP layer (``_call_provider``) or the whole service. Supported
 providers: ``gemini`` | ``openai`` | ``anthropic`` (selected via
 ``settings.VISION_PROVIDER``).
+
+Two model tiers are supported: the default (cheap) model serves free-tier
+scans, and paid scans use ``settings.VISION_MODEL_PREMIUM`` when configured
+(see :meth:`VisionService.for_tier`). All HTTP goes through the pooled,
+retrying transport in :mod:`app.services.http_utils`.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import httpx
 
 from app.config import settings
 from app.exceptions import AppException
+from app.services.http_utils import request_with_retries
 
 logger = logging.getLogger("vitalens.services.vision")
 
@@ -72,6 +78,22 @@ class VisionService:
         self.model = model or settings.VISION_MODEL
         self.timeout = timeout
 
+    @classmethod
+    def for_tier(cls, premium: bool) -> "VisionService":
+        """Return a service configured for the user's billing tier.
+
+        Paid scans use the premium provider/model when configured; otherwise
+        (and always for free scans) the default cheap model is used, so the
+        free tier never hits an expensive model by accident.
+        """
+        if premium and settings.VISION_MODEL_PREMIUM:
+            return cls(
+                provider=settings.VISION_PROVIDER_PREMIUM or None,
+                api_key=settings.VISION_API_KEY_PREMIUM or None,
+                model=settings.VISION_MODEL_PREMIUM,
+            )
+        return cls()
+
     async def identify_foods(
         self, image_bytes: bytes, mime_type: str = "image/jpeg"
     ) -> list[IdentifiedFood]:
@@ -89,18 +111,15 @@ class VisionService:
         This is the single seam tests typically mock.
         """
         b64 = base64.b64encode(image_bytes).decode("ascii")
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            if self.provider == "gemini":
-                return await self._call_gemini(client, b64, mime_type)
-            if self.provider == "openai":
-                return await self._call_openai(client, b64, mime_type)
-            if self.provider == "anthropic":
-                return await self._call_anthropic(client, b64, mime_type)
-            raise VisionError(f"Unsupported vision provider: {self.provider!r}")
+        if self.provider == "gemini":
+            return await self._call_gemini(b64, mime_type)
+        if self.provider == "openai":
+            return await self._call_openai(b64, mime_type)
+        if self.provider == "anthropic":
+            return await self._call_anthropic(b64, mime_type)
+        raise VisionError(f"Unsupported vision provider: {self.provider!r}")
 
-    async def _call_gemini(
-        self, client: httpx.AsyncClient, b64: str, mime_type: str
-    ) -> str:
+    async def _call_gemini(self, b64: str, mime_type: str) -> str:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{self.model}:generateContent"
@@ -116,18 +135,14 @@ class VisionService:
             ],
             "generationConfig": {"response_mime_type": "application/json"},
         }
-        resp = await client.post(
-            url, params={"key": self.api_key}, json=payload
-        )
+        resp = await self._post(url, params={"key": self.api_key}, json=payload)
         data = self._json_or_raise(resp)
         try:
             return data["candidates"][0]["content"]["parts"][0]["text"]
         except (KeyError, IndexError, TypeError) as exc:
             raise VisionError("Unexpected Gemini response shape") from exc
 
-    async def _call_openai(
-        self, client: httpx.AsyncClient, b64: str, mime_type: str
-    ) -> str:
+    async def _call_openai(self, b64: str, mime_type: str) -> str:
         url = "https://api.openai.com/v1/chat/completions"
         payload = {
             "model": self.model,
@@ -147,7 +162,7 @@ class VisionService:
                 }
             ],
         }
-        resp = await client.post(
+        resp = await self._post(
             url,
             headers={"Authorization": f"Bearer {self.api_key}"},
             json=payload,
@@ -158,9 +173,7 @@ class VisionService:
         except (KeyError, IndexError, TypeError) as exc:
             raise VisionError("Unexpected OpenAI response shape") from exc
 
-    async def _call_anthropic(
-        self, client: httpx.AsyncClient, b64: str, mime_type: str
-    ) -> str:
+    async def _call_anthropic(self, b64: str, mime_type: str) -> str:
         url = "https://api.anthropic.com/v1/messages"
         payload = {
             "model": self.model,
@@ -182,7 +195,7 @@ class VisionService:
                 }
             ],
         }
-        resp = await client.post(
+        resp = await self._post(
             url,
             headers={
                 "x-api-key": self.api_key,
@@ -196,6 +209,15 @@ class VisionService:
             return data["content"][0]["text"]
         except (KeyError, IndexError, TypeError) as exc:
             raise VisionError("Unexpected Anthropic response shape") from exc
+
+    async def _post(self, url: str, **kwargs: object) -> httpx.Response:
+        """POST via the pooled, retrying transport with this service's timeout."""
+        try:
+            return await request_with_retries(
+                "POST", url, timeout=self.timeout, **kwargs
+            )
+        except httpx.TransportError as exc:
+            raise VisionError("Vision provider request failed") from exc
 
     @staticmethod
     def _json_or_raise(resp: httpx.Response) -> dict:
