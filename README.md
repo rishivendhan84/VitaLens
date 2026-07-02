@@ -33,7 +33,7 @@ VitaLens is a web-first freemium SaaS. A user photographs their food, a fast vis
 | **Nutrition data** | Nutritionix (branded + restaurant foods) with automatic USDA FoodData Central fallback, or USDA-only |
 | **Payments** | Stripe |
 | **Storage** | S3-compatible object storage (boto3) for meal images, with retention policy |
-| **Deploy** | Docker · docker-compose · GitHub Actions CI |
+| **Deploy** | Docker · docker-compose · GitHub Actions CI | vercel
 
 ---
 
