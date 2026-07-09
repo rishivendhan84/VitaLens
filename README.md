@@ -206,3 +206,5 @@ Grounding macros in a database rather than trusting LLM arithmetic is more accur
 ## Development Notes
 
 This repository was scaffolded with a context-engineering workflow — define the product in [INITIAL.md](INITIAL.md), generate a blueprint with `/generate-prp`, then build with `/execute-prp`. Project rules live in [CLAUDE.md](CLAUDE.md); per-domain patterns are in [skills/](skills/) and agent roles in [agents/](agents/).
+
+Nutritionix for US nation's nutrition API 
