@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import stripe
 from fastapi.testclient import TestClient
 
@@ -105,6 +106,7 @@ def test_webhook_checkout_completed_upgrades(
             "object": {
                 "customer": "cus_test_123",
                 "subscription": "sub_test_123",
+                "payment_status": "paid",
             }
         },
     }
@@ -136,3 +138,63 @@ def test_webhook_unknown_customer_ignored(
     )
     assert resp.status_code == 200
     assert resp.json()["received"] is True
+
+
+def _checkout_event(event_type: str, payment_status: str | None) -> bytes:
+    obj = {"customer": "cus_test_123", "subscription": "sub_test_123"}
+    if payment_status is not None:
+        obj["payment_status"] = payment_status
+    return json.dumps({"type": event_type, "data": {"object": obj}}).encode()
+
+
+def _tier_after(client: TestClient, headers, *events: bytes) -> str:
+    client.post("/api/billing/checkout", headers=headers)
+    for event in events:
+        resp = client.post(
+            "/api/billing/webhook",
+            content=event,
+            headers={"Stripe-Signature": "t=1,v1=valid"},
+        )
+        assert resp.status_code == 200, resp.text
+    return client.get("/api/billing/subscription", headers=headers).json()["tier"]
+
+
+@pytest.mark.parametrize(
+    ("payment_status", "tier"),
+    [
+        ("paid", "paid"),
+        ("no_payment_required", "paid"),  # trial or 100% discount
+        ("unpaid", "free"),
+        (None, "free"),
+    ],
+)
+def test_checkout_completed_checks_payment(
+    client: TestClient, auth_headers, mock_stripe, payment_status, tier
+) -> None:
+    event = _checkout_event("checkout.session.completed", payment_status)
+    assert _tier_after(client, auth_headers, event) == tier
+
+
+def test_delayed_payment_upgrades_when_it_clears(
+    client: TestClient, auth_headers, mock_stripe
+) -> None:
+    pending = _checkout_event("checkout.session.completed", "unpaid")
+    cleared = _checkout_event("checkout.session.async_payment_succeeded", "paid")
+    assert _tier_after(client, auth_headers, pending, cleared) == "paid"
+
+
+@pytest.mark.parametrize("secret", ["", "  "])
+def test_webhook_refused_without_secret(
+    client: TestClient, auth_headers, mock_stripe, monkeypatch, secret
+) -> None:
+    """With no signing secret, no event can be trusted."""
+    client.post("/api/billing/checkout", headers=auth_headers)
+    monkeypatch.setattr(mock_stripe.settings, "STRIPE_WEBHOOK_SECRET", secret)
+    resp = client.post(
+        "/api/billing/webhook",
+        content=_checkout_event("checkout.session.completed", "paid"),
+        headers={"Stripe-Signature": "t=1,v1=forged"},
+    )
+    assert resp.status_code == 503
+    sub = client.get("/api/billing/subscription", headers=auth_headers)
+    assert sub.json()["tier"] == "free"

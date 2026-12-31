@@ -24,6 +24,10 @@ from app.models.user import User
 
 logger = logging.getLogger("vitalens.services.billing")
 
+# Checkout payment states that grant access. Stripe reports "unpaid" when a
+# delayed payment method (e.g. a bank debit) has not settled yet.
+_SETTLED_PAYMENT_STATUSES = {"paid", "no_payment_required"}
+
 
 # --------------------------------------------------------------------------- #
 # Stripe SDK wrappers (mockable seams for tests)
@@ -205,12 +209,26 @@ def _apply_subscription_object(
 
 
 def _handle_checkout_completed(db: Any, data_object: dict[str, Any]) -> None:
-    """Handle ``checkout.session.completed`` → mark the customer as paid."""
+    """Upgrade the customer once their checkout payment has settled.
+
+    Used for ``checkout.session.completed`` and for
+    ``checkout.session.async_payment_succeeded``, which Stripe sends when a
+    delayed payment clears.
+    """
+    payment_status = data_object.get("payment_status")
+    if payment_status not in _SETTLED_PAYMENT_STATUSES:
+        logger.info(
+            "Checkout for customer=%s not upgraded; payment_status=%s",
+            data_object.get("customer"),
+            payment_status,
+        )
+        return
+
     customer_id = data_object.get("customer")
     subscription = _subscription_by_customer(db, customer_id)
     if subscription is None:
         logger.warning(
-            "checkout.session.completed for unknown customer=%s", customer_id
+            "Checkout event for unknown customer=%s", customer_id
         )
         return
 
@@ -229,6 +247,11 @@ def handle_webhook(db: Any, payload: bytes, sig_header: str | None) -> dict[str,
     The signature is always verified via the wrapped ``construct_event`` before
     any payload data is trusted. Returns a small status dict for the response.
     """
+    # An empty secret would make every signature check meaningless.
+    if not settings.STRIPE_WEBHOOK_SECRET.strip():
+        logger.error("Stripe webhook refused: STRIPE_WEBHOOK_SECRET is not set")
+        raise AppException("Billing is not configured", "BILLING_NOT_CONFIGURED", 503)
+
     if not sig_header:
         logger.warning("Stripe webhook received without a signature header")
         raise ValidationError("Missing Stripe signature")
@@ -237,7 +260,10 @@ def handle_webhook(db: Any, payload: bytes, sig_header: str | None) -> dict[str,
     event_type = event["type"]
     data_object = event["data"]["object"]
 
-    if event_type == "checkout.session.completed":
+    if event_type in {
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+    }:
         _handle_checkout_completed(db, data_object)
     elif event_type == "customer.subscription.updated":
         active = data_object.get("status") in {"active", "trialing", "past_due"}

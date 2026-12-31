@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 import { PageWrapper } from '../components/layout/PageWrapper';
 import { MeshBackground } from '../components/layout/MeshBackground';
 import { GlassCard } from '../components/ui/GlassCard';
@@ -7,6 +8,15 @@ import { GradientButton } from '../components/ui/GradientButton';
 import { ImageUploader } from '../components/scan/ImageUploader';
 import { ScanProgress } from '../components/scan/ScanProgress';
 import { useQuota, useUploadScan } from '../hooks/useScans';
+
+/** True when the backend refused the scan because consent is missing. */
+function isConsentError(error: unknown): boolean {
+  if (!isAxiosError(error)) {
+    return false;
+  }
+  const data = error.response?.data as { error?: { code?: string } } | undefined;
+  return data?.error?.code === 'CONSENT_REQUIRED';
+}
 
 /** /scan — pick a meal photo, upload it, then jump to the result page. */
 export function ScanPage() {
@@ -70,7 +80,16 @@ export function ScanPage() {
 
               {uploadScan.isError && (
                 <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600" role="alert">
-                  Something went wrong while scanning your meal. Please try again.
+                  {isConsentError(uploadScan.error) ? (
+                    <>
+                      We need your permission to process meal photos before you can scan.{' '}
+                      <Link to="/consent" className="font-semibold underline">
+                        Review your consent
+                      </Link>
+                    </>
+                  ) : (
+                    'Something went wrong while scanning your meal. Please try again.'
+                  )}
                 </p>
               )}
 
