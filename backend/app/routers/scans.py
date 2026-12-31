@@ -20,7 +20,7 @@ from app.schemas.scan import (
     ScanListResponse,
     ScanResponse,
 )
-from app.services import quota_service, scan_service
+from app.services import consent_service, quota_service, scan_service
 
 logger = logging.getLogger("vitalens.routers.scans")
 
@@ -36,7 +36,11 @@ async def create_scan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScanResponse:
-    """Upload a meal photo, enforce quota, run the pipeline, return the scan."""
+    """Check consent and quota, run the pipeline, return the scan."""
+    # The photo goes to a third-party vision provider, so nothing is read or
+    # sent until the user has opted in to data processing.
+    consent = consent_service.require_data_processing(db, current_user.id)
+
     # Enforce the free-tier daily cap before any (paid) vision call. The
     # returned status also tells us the tier, which picks the vision model.
     quota = quota_service.enforce_scan_cap(db, current_user.id)
@@ -57,6 +61,7 @@ async def create_scan(
         image_bytes=image_bytes,
         mime_type=content_type,
         premium=quota.unlimited,
+        store_raw_response=consent.model_training_opt_in,
     )
     return scan_service.to_response(scan)
 

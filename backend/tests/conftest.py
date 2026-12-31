@@ -184,6 +184,20 @@ def auth_headers(client: TestClient, test_user: User) -> dict[str, str]:
 
 
 @pytest.fixture
+def consenting_headers(
+    client: TestClient, auth_headers: dict[str, str]
+) -> dict[str, str]:
+    """The test user's headers after opting in to data processing only."""
+    resp = client.post(
+        "/consent/",
+        headers=auth_headers,
+        json={"data_processing_opt_in": True, "model_training_opt_in": False},
+    )
+    assert resp.status_code == 200, resp.text
+    return auth_headers
+
+
+@pytest.fixture
 def paid_user(db: Session) -> User:
     """Create a paid-tier user (for unlimited-quota scenarios)."""
     user = User(

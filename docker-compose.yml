@@ -47,7 +47,9 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        VITE_API_URL: ${VITE_API_URL:-/api}
+        # Empty = same origin, proxied by nginx. VITE_API_URL in .env is for the
+        # Vite dev server, so it is not reused here.
+        VITE_API_URL: ${FRONTEND_API_ORIGIN:-}
     container_name: vitalens-frontend
     restart: unless-stopped
     depends_on:

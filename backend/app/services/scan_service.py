@@ -7,7 +7,8 @@ Pipeline (per the PRP, never trust the LLM for macros):
   3. nutrition_service: each unique name -> provider id + base macros,
      looked up concurrently
   4. macro_service: effective = base x estimated_portion x portion_multiplier
-  5. persist Scan + FoodItems with DB-grounded totals + raw_llm_response
+  5. persist Scan + FoodItems with DB-grounded totals (raw_llm_response only
+     when the user opted in to model training)
   6. maintain per-day DailyLog aggregates
 
 Also handles portion corrections, listing, retrieval, and deletion, keeping
@@ -48,11 +49,13 @@ async def create_scan(
     vision_service: VisionService | None = None,
     nutrition_service: NutritionService | None = None,
     premium: bool = False,
+    store_raw_response: bool = False,
 ) -> Scan:
     """Run the full pipeline and persist a complete Scan with FoodItems.
 
     Services are injectable for testing; defaults are constructed from settings
-    (``premium=True`` selects the premium vision model when configured). On any
+    (``premium=True`` selects the premium vision model when configured). The raw
+    model output is kept only when ``store_raw_response`` is set. On any
     pipeline failure the scan is persisted with ``status=failed`` and the error
     re-raised.
     """
@@ -74,11 +77,12 @@ async def create_scan(
         foods: list[IdentifiedFood] = await vision.identify_foods(
             image_bytes, mime_type=mime_type
         )
-        scan.raw_llm_response = {
-            "foods": [asdict(f) for f in foods],
-            "model": vision.model,
-            "provider": vision.provider,
-        }
+        if store_raw_response:
+            scan.raw_llm_response = {
+                "foods": [asdict(f) for f in foods],
+                "model": vision.model,
+                "provider": vision.provider,
+            }
 
         macros_by_name = await _lookup_macros(nutrition, foods)
 

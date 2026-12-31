@@ -7,6 +7,7 @@ import logging
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
+from app.exceptions import ConsentRequiredError
 from app.models.consent import Consent
 from app.schemas.auth import ConsentRequest
 
@@ -16,6 +17,14 @@ logger = logging.getLogger("vitalens.services.consent")
 def get_consent(db: Session, user_id: int) -> Consent | None:
     """Return the consent row for ``user_id`` or ``None`` if not yet recorded."""
     return db.query(Consent).filter(Consent.user_id == user_id).first()
+
+
+def require_data_processing(db: Session, user_id: int) -> Consent:
+    """Return the user's consent, or raise if data processing is not opted in."""
+    consent = get_consent(db, user_id)
+    if consent is None or not consent.data_processing_opt_in:
+        raise ConsentRequiredError()
+    return consent
 
 
 def upsert_consent(db: Session, user_id: int, payload: ConsentRequest) -> Consent:

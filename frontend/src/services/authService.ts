@@ -118,13 +118,13 @@ async function getMe(): Promise<User> {
 
 /** Get the current consent state for the authenticated user. */
 async function getConsent(): Promise<Consent> {
-  const { data } = await authApi.get<Consent>('/consent');
+  const { data } = await authApi.get<Consent>('/consent/');
   return data;
 }
 
 /** Record or update the authenticated user's consent opt-ins. */
 async function setConsent(payload: ConsentPayload): Promise<Consent> {
-  const { data } = await authApi.post<Consent>('/consent', payload);
+  const { data } = await authApi.post<Consent>('/consent/', payload);
   return data;
 }
 

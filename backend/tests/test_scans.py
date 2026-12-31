@@ -7,10 +7,19 @@ without network access.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
+
+from app.models.scan import Scan
 
 # A 1x1 PNG is unnecessary because vision is mocked; any non-empty bytes work.
 _FAKE_IMAGE = b"\x89PNG\r\n\x1a\n-fake-image-bytes-for-testing"
+
+
+@pytest.fixture
+def auth_headers(consenting_headers: dict[str, str]) -> dict[str, str]:
+    """Scanning needs consent, so this module's user has opted in."""
+    return consenting_headers
 
 
 def _upload(client: TestClient, headers: dict[str, str]):
@@ -229,3 +238,65 @@ def test_ownership_isolation(
     assert client.delete(
         f"/api/scans/{scan_id}", headers=paid_auth_headers
     ).status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Consent enforcement                                                         #
+# --------------------------------------------------------------------------- #
+def _set_consent(client: TestClient, headers, *, processing: bool, training: bool):
+    resp = client.post(
+        "/consent/",
+        headers=headers,
+        json={
+            "data_processing_opt_in": processing,
+            "model_training_opt_in": training,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.fixture
+def vision_calls(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """Record every image that would leave for the vision provider."""
+    from app.services.vision_service import VisionService
+
+    calls: list[bytes] = []
+
+    async def _record(self, image_bytes, mime_type="image/jpeg"):  # noqa: ANN001
+        calls.append(image_bytes)
+        return []
+
+    monkeypatch.setattr(VisionService, "identify_foods", _record)
+    return calls
+
+
+def test_scan_without_any_consent_row_is_refused(
+    client: TestClient, paid_auth_headers, db, vision_calls
+) -> None:
+    """The paid user never recorded consent, so nothing may be processed."""
+    resp = _upload(client, paid_auth_headers)
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "CONSENT_REQUIRED"
+    assert vision_calls == []
+    assert db.query(Scan).count() == 0
+
+
+def test_scan_after_consent_withdrawn_is_refused(
+    client: TestClient, auth_headers, db, vision_calls
+) -> None:
+    _set_consent(client, auth_headers, processing=False, training=True)
+    resp = _upload(client, auth_headers)
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "CONSENT_REQUIRED"
+    assert vision_calls == []
+    assert db.query(Scan).count() == 0
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_raw_model_output_kept_only_with_training_consent(
+    client: TestClient, auth_headers, db, mock_vision, mock_nutrition, training
+) -> None:
+    _set_consent(client, auth_headers, processing=True, training=training)
+    scan_id = _upload(client, auth_headers).json()["id"]
+    raw = db.get(Scan, scan_id).raw_llm_response
+    assert (raw is not None) is training

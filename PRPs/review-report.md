@@ -21,6 +21,8 @@
 ## CRITICAL
 
 ### C1. Consent is recorded but NEVER enforced — sensitive health data processed without opt-in
+> **Fixed:** Scans need data-processing consent, and raw model output is stored only with training consent. Raw output saved before this fix is not cleaned up, and the retention job is still open.
+
 **Files:** `backend/app/routers/scans.py:33-59`, `backend/app/services/scan_service.py:37-118`, `backend/app/services/consent_service.py` (whole)
 The PRP privacy stance (`PRPs/vitalens-prp.md:28`) states: *"Health data is sensitive — explicit opt-in consent from day 1; anonymized/aggregated data only for any model/benchmark work."* The `Consent` model and `/consent` endpoints exist, but **no code path ever reads `data_processing_opt_in` or `model_training_opt_in` before processing data.**
 
@@ -32,6 +34,8 @@ The PRP privacy stance (`PRPs/vitalens-prp.md:28`) states: *"Health data is sens
 2. Only store `raw_llm_response` when `model_training_opt_in` is true, OR store it in an anonymized form (strip `user_id` linkage; store under a pseudonymous key). Add a documented retention/anonymization job (the `IMAGE_RETENTION_DAYS=90` setting is defined but never used anywhere).
 
 ### C2. Production routing is broken — `VITE_API_URL=/api` default produces double-prefix / mis-proxied requests
+> **Fixed:** The Docker build calls its own origin, nginx serves the consent page and API separately and accepts 10 MB photos, and CI tests the running stack.
+
 **Files:** `frontend/Dockerfile:15`, `docker-compose.yml:50`, `frontend/nginx.conf:19-36`, `frontend/src/services/authService.ts:17`, `scanService.ts:17`, `diaryService.ts:17`, `billingService.ts:17`
 In Docker, `VITE_API_URL` defaults to `/api`. The service clients then build URLs that do not line up with the nginx proxy rules:
 - `authService` `ROOT_URL = "/api"` → request `/auth/register` → `/api/auth/register`. nginx `location /api/` proxies to `backend:8000/api/auth/register`, but `/auth/*` lives at the backend **root** → **404**.
@@ -43,6 +47,8 @@ The whole app is non-functional under the shipped Docker default. Locally it hap
 **Fix:** Standardize on an absolute backend root for `VITE_API_URL` (no `/api` suffix), and fix `billingService.ts` to not append `/api` itself (it should mirror the others and call `/api/billing/...` against the root). Align nginx so `/api/` and `/auth|/consent` both proxy correctly to the same paths the client requests. Add an integration smoke test that hits `/auth/me` and `/api/scans/quota` through nginx in CI.
 
 ### C3. Stripe checkout grants paid tier with no payment verification on `checkout.session.completed`
+> **Fixed:** Checkout upgrades only on a settled payment, delayed payments upgrade when they clear, and webhooks are refused if the secret is missing.
+
 **File:** `backend/app/services/billing_service.py:207-223`
 `_handle_checkout_completed` unconditionally sets `tier = paid` / `status = "active"` for any `checkout.session.completed` event without checking `payment_status` (`"paid"`) or `mode`. Stripe emits `checkout.session.completed` for sessions that are not yet paid (e.g. async payment methods, `payment_status="unpaid"`). Combined with the fact that **the webhook secret defaults to an empty string** (`config.py:57`) — if `STRIPE_WEBHOOK_SECRET` is unset, signature verification behavior depends on the SDK and an empty secret is a misconfiguration that silently disables the protection — this is a billing-bypass / privilege-escalation risk.
 

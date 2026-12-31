@@ -65,6 +65,15 @@ class ForbiddenError(AppException):
         super().__init__(message, "FORBIDDEN", status.HTTP_403_FORBIDDEN)
 
 
+class ConsentRequiredError(AppException):
+    """Raised when an action needs a consent the user has not given."""
+
+    def __init__(
+        self, message: str = "Data-processing consent is required to scan meals"
+    ) -> None:
+        super().__init__(message, "CONSENT_REQUIRED", status.HTTP_403_FORBIDDEN)
+
+
 class ValidationError(AppException):
     """Raised when input fails domain-level validation."""
 

@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 _FAKE_IMAGE = b"\x89PNG\r\n\x1a\n-fake-image-bytes-for-testing"
+
+
+@pytest.fixture
+def auth_headers(consenting_headers: dict[str, str]) -> dict[str, str]:
+    """Scanning needs consent, so this module's user has opted in."""
+    return consenting_headers
 
 
 def _upload(client: TestClient, headers: dict[str, str]):

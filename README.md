@@ -123,7 +123,8 @@ Key variables (see [.env.example](.env.example) for the full list): `DATABASE_UR
 ### 2. Run with Docker (recommended)
 
 ```bash
-docker-compose up -d --build
+docker compose up -d --build
+docker compose exec backend alembic upgrade head   # create the tables (first run)
 # Frontend → http://localhost
 # Backend  → http://localhost:8000  (docs at /docs)
 ```

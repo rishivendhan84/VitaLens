@@ -11,8 +11,10 @@ RUN npm ci
 
 # Build the production bundle
 COPY . .
-# VITE_API_URL is baked in at build time; defaults to /api (proxied by nginx)
-ARG VITE_API_URL=/api
+# VITE_API_URL is the backend origin, baked in at build time. The services add
+# /api, /auth and /consent themselves, so never include a path here. Empty means
+# same origin: nginx (nginx.conf) proxies those paths to the backend.
+ARG VITE_API_URL=
 ENV VITE_API_URL=$VITE_API_URL
 RUN npm run build
 
