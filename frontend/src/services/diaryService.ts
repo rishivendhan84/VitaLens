@@ -12,7 +12,7 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios';
-import type { AuthTokens, DiaryDay, DiaryDaySummary } from '../types';
+import type { AuthTokens, DiaryDay, DiaryDaySummary, DiaryRange } from '../types';
 
 const ROOT_URL = `${import.meta.env.VITE_API_URL}`;
 
@@ -87,10 +87,10 @@ async function getDay(date: string): Promise<DiaryDay> {
  * @param end   ISO date string (YYYY-MM-DD).
  */
 async function getRange(start: string, end: string): Promise<DiaryDaySummary[]> {
-  const { data } = await diaryApi.get<DiaryDaySummary[]>('/api/diary/range', {
+  const { data } = await diaryApi.get<DiaryRange>('/api/diary/range', {
     params: { start, end },
   });
-  return data;
+  return data.days;
 }
 
 export const diaryService = {

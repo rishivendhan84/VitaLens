@@ -21,6 +21,9 @@ passlib[bcrypt]>=1.7.4
 bcrypt<4.1
 python-multipart>=0.0.6
 
+# Rate limiting
+limits>=4.0
+
 # External services
 httpx>=0.26.0
 stripe>=8.0.0

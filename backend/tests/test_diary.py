@@ -7,6 +7,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from app.models.scan import Scan, ScanStatus
+from app.services.day_bounds import utc_bounds
+
 _FAKE_IMAGE = b"\x89PNG\r\n\x1a\n-fake-image-bytes-for-testing"
 
 
@@ -59,9 +62,7 @@ def test_today_after_scan(
     # and are backend-portable.
     assert body["scan_count"] == 1
     assert body["total_calories"] == 425.0
-    # NOTE: the per-scan list comes from ``cast(Scan.created_at, Date)`` which is
-    # only reliable on Postgres; SQLite has no native DATE cast, so the embedded
-    # ``scans`` list is not asserted here. See the README/coverage note.
+    assert [s["total_calories"] for s in body["scans"]] == [425.0]
 
 
 # --------------------------------------------------------------------------- #
@@ -129,3 +130,52 @@ def test_range_inverted_rejected(client: TestClient, auth_headers) -> None:
     )
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_scans_are_split_at_utc_midnight(
+    client: TestClient, auth_headers, test_user, db
+) -> None:
+    day = datetime(2026, 3, 10, tzinfo=timezone.utc)
+    times = {
+        1.0: day - timedelta(seconds=1),
+        2.0: day + timedelta(seconds=1),
+        3.0: day + timedelta(hours=23, minutes=59, seconds=59),
+        4.0: day + timedelta(days=1, seconds=1),
+    }
+    for calories, created in times.items():
+        db.add(
+            Scan(
+                user_id=test_user.id,
+                status=ScanStatus.complete,
+                total_calories=calories,
+                created_at=created,
+            )
+        )
+    db.add(
+        Scan(
+            user_id=test_user.id,
+            status=ScanStatus.processing,
+            created_at=day + timedelta(hours=5),
+        )
+    )
+    db.commit()
+
+    body = client.get("/api/diary/2026-03-10", headers=auth_headers).json()
+    assert [s["total_calories"] for s in body["scans"]] == [2.0, 3.0]
+    assert body["scan_count"] == 2
+
+    days = client.get(
+        "/api/diary/range",
+        headers=auth_headers,
+        params={"start": "2026-03-09", "end": "2026-03-10"},
+    ).json()["days"]
+    assert [(d["log_date"], d["total_calories"]) for d in days] == [
+        ("2026-03-09", 1.0),
+        ("2026-03-10", 5.0),
+    ]
+
+
+def test_utc_bounds_cover_whole_days() -> None:
+    start, end = utc_bounds(datetime(2026, 2, 27).date(), datetime(2026, 2, 28).date())
+    assert start == datetime(2026, 2, 27, tzinfo=timezone.utc)
+    assert end == datetime(2026, 3, 1, tzinfo=timezone.utc)

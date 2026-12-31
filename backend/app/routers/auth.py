@@ -12,9 +12,11 @@ from app.auth.jwt import (
     create_refresh_token,
     verify_token,
 )
+from app.config import settings
 from app.dependencies import get_current_user, get_db
 from app.exceptions import UnauthorizedError
 from app.models.user import User
+from app.rate_limit import limit_by_ip
 from app.schemas.auth import (
     LoginRequest,
     RefreshRequest,
@@ -48,6 +50,7 @@ def _to_user_response(user: User) -> UserResponse:
     "/register",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_by_ip("register", settings.RATE_LIMIT_REGISTER))],
 )
 async def register(
     payload: RegisterRequest,
@@ -58,7 +61,11 @@ async def register(
     return _to_user_response(user)
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(limit_by_ip("login", settings.RATE_LIMIT_LOGIN))],
+)
 async def login(
     payload: LoginRequest,
     db: Session = Depends(get_db),
@@ -68,7 +75,11 @@ async def login(
     return auth_service.create_tokens_for_user(user)
 
 
-@router.post("/refresh", response_model=TokenResponse)
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    dependencies=[Depends(limit_by_ip("refresh", settings.RATE_LIMIT_REFRESH))],
+)
 async def refresh(
     payload: RefreshRequest,
     db: Session = Depends(get_db),

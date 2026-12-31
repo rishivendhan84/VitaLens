@@ -115,6 +115,15 @@ def _clear_nutrition_cache() -> Iterator[None]:
     clear_nutrition_cache()
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits() -> Iterator[None]:
+    """Start every test with fresh rate-limit counters."""
+    from app.rate_limit import storage
+
+    storage.reset()
+    yield
+
+
 @pytest.fixture
 def db() -> Iterator[Session]:
     """Provide a clean schema + session for each test, dropping tables after."""

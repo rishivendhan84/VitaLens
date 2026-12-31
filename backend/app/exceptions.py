@@ -74,6 +74,17 @@ class ConsentRequiredError(AppException):
         super().__init__(message, "CONSENT_REQUIRED", status.HTTP_403_FORBIDDEN)
 
 
+class RateLimitError(AppException):
+    """Raised when a client sends too many requests in a short time."""
+
+    def __init__(
+        self, message: str = "Too many requests. Please wait and try again."
+    ) -> None:
+        super().__init__(
+            message, "RATE_LIMITED", status.HTTP_429_TOO_MANY_REQUESTS
+        )
+
+
 class ValidationError(AppException):
     """Raised when input fails domain-level validation."""
 

@@ -5,7 +5,7 @@ This module is READ-ONLY with respect to diary state: it reads the per-day
 on scan create/update) together with the individual :class:`~app.models.scan.Scan`
 rows for a day. It never writes those aggregates.
 
-A day's scans are resolved from ``Scan.created_at`` cast to a calendar date. When
+A day's scans are those created within that UTC day. When
 a ``DailyLog`` row is missing for a day, totals are computed on the fly from the
 scans so the diary view is always consistent.
 """
@@ -15,18 +15,18 @@ from __future__ import annotations
 import logging
 from datetime import date as date_type
 
-from sqlalchemy import cast, Date
 from sqlalchemy.orm import Session
 
 from app.exceptions import ValidationError
 from app.models.daily_log import DailyLog
-from app.models.scan import Scan
+from app.models.scan import Scan, ScanStatus
 from app.models.user import User
 from app.schemas.diary import (
     DiaryDayResponse,
     DiaryRangeResponse,
     DiaryScanSummary,
 )
+from app.services.day_bounds import utc_bounds, utc_day
 
 logger = logging.getLogger("vitalens.services.diary")
 
@@ -34,13 +34,21 @@ logger = logging.getLogger("vitalens.services.diary")
 MAX_RANGE_DAYS = 366
 
 
-def _scans_for_day(db: Session, user_id: int, day: date_type) -> list[Scan]:
-    """Return the user's scans whose ``created_at`` falls on ``day`` (ascending)."""
+def _scans_between(
+    db: Session, user_id: int, first: date_type, last: date_type
+) -> list[Scan]:
+    """Return the user's scans from ``first`` to ``last`` inclusive (ascending).
+
+    Scans still processing have no totals yet, so they are left out.
+    """
+    start, end = utc_bounds(first, last)
     return (
         db.query(Scan)
         .filter(
             Scan.user_id == user_id,
-            cast(Scan.created_at, Date) == day,
+            Scan.created_at >= start,
+            Scan.created_at < end,
+            Scan.status != ScanStatus.processing,
         )
         .order_by(Scan.created_at.asc())
         .all()
@@ -93,7 +101,7 @@ def get_day(db: Session, user: User, day: date_type) -> DiaryDayResponse:
         .filter(DailyLog.user_id == user.id, DailyLog.log_date == day)
         .first()
     )
-    scans = _scans_for_day(db, user.id, day)
+    scans = _scans_between(db, user.id, day, day)
     logger.info(
         "Diary day for user id=%s date=%s: %d scan(s), log=%s",
         user.id,
@@ -136,19 +144,10 @@ def get_range(
         log.log_date: log for log in daily_logs
     }
 
-    scans = (
-        db.query(Scan)
-        .filter(
-            Scan.user_id == user.id,
-            cast(Scan.created_at, Date) >= start,
-            cast(Scan.created_at, Date) <= end,
-        )
-        .order_by(Scan.created_at.asc())
-        .all()
-    )
+    scans = _scans_between(db, user.id, start, end)
     scans_by_date: dict[date_type, list[Scan]] = {}
     for scan in scans:
-        day = scan.created_at.date()
+        day = utc_day(scan.created_at)
         scans_by_date.setdefault(day, []).append(scan)
 
     relevant_days = sorted(set(logs_by_date) | set(scans_by_date))

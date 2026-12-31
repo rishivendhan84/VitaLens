@@ -7,10 +7,13 @@ without network access.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app.models.scan import Scan
+from app.models.scan import Scan, ScanStatus
+from app.services import quota_service
 
 # A 1x1 PNG is unnecessary because vision is mocked; any non-empty bytes work.
 _FAKE_IMAGE = b"\x89PNG\r\n\x1a\n-fake-image-bytes-for-testing"
@@ -300,3 +303,57 @@ def test_raw_model_output_kept_only_with_training_consent(
     scan_id = _upload(client, auth_headers).json()["id"]
     raw = db.get(Scan, scan_id).raw_llm_response
     assert (raw is not None) is training
+
+
+# --------------------------------------------------------------------------- #
+# Quota accounting                                                            #
+# --------------------------------------------------------------------------- #
+def test_failed_scans_do_not_use_the_quota(
+    client: TestClient, auth_headers, db, monkeypatch, mock_nutrition
+) -> None:
+    from app.exceptions import AppException
+    from app.services.vision_service import VisionService
+
+    async def _fail(self, image_bytes, mime_type="image/jpeg"):  # noqa: ANN001
+        raise AppException("Vision provider is down", "VISION_ERROR", 502)
+
+    monkeypatch.setattr(VisionService, "identify_foods", _fail)
+    for _ in range(4):
+        assert _upload(client, auth_headers).status_code == 502
+
+    assert [s.status for s in db.query(Scan)] == [ScanStatus.failed] * 4
+    quota = client.get("/api/scans/quota", headers=auth_headers).json()
+    assert (quota["used_today"], quota["remaining"]) == (0, 3)
+
+
+def test_scan_in_progress_holds_its_place(
+    client: TestClient, auth_headers, db, monkeypatch, mock_nutrition
+) -> None:
+    """The scan is saved before the slow vision call, so parallel ones see it."""
+    from app.services.vision_service import VisionService
+
+    seen: list[int] = []
+
+    async def _look(self, image_bytes, mime_type="image/jpeg"):  # noqa: ANN001
+        db.rollback()  # drops anything that was not committed
+        seen.append(quota_service.count_scans_today(db, db.query(Scan).one().user_id))
+        return []
+
+    monkeypatch.setattr(VisionService, "identify_foods", _look)
+    assert _upload(client, auth_headers).status_code == 201
+    assert seen == [1]
+
+
+def test_interrupted_scan_stops_counting(db, test_user) -> None:
+    now = datetime.now(timezone.utc)
+    stale = now - quota_service.STALE_SCAN_AFTER - timedelta(minutes=1)
+    for created in (now, stale):
+        db.add(
+            Scan(
+                user_id=test_user.id,
+                status=ScanStatus.processing,
+                created_at=created,
+            )
+        )
+    db.commit()
+    assert quota_service.count_scans_today(db, test_user.id) == 1
