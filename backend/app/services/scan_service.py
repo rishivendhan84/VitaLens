@@ -1,6 +1,7 @@
 """Scan service: orchestrate the hybrid vision -> nutrition -> macro pipeline.
 
 Pipeline (per the PRP, never trust the LLM for macros):
+  0. reserve a place in the daily quota by saving a ``processing`` scan
   1. image_service: downscale/re-encode the photo for latency + token cost
   2. vision_service: image bytes -> [{name, estimated_portion}]
      (premium model for paid users when configured)
@@ -29,7 +30,8 @@ from app.models.daily_log import DailyLog
 from app.models.food_item import FoodItem
 from app.models.scan import Scan, ScanStatus
 from app.schemas.scan import FoodItemResponse, ScanResponse
-from app.services import macro_service
+from app.services import macro_service, quota_service
+from app.services.day_bounds import utc_day
 from app.services.image_service import optimize_for_vision
 from app.services.nutrition_service import NutritionMacros, NutritionService
 from app.services.vision_service import IdentifiedFood, VisionService
@@ -48,32 +50,22 @@ async def create_scan(
     mime_type: str = "image/jpeg",
     vision_service: VisionService | None = None,
     nutrition_service: NutritionService | None = None,
-    premium: bool = False,
     store_raw_response: bool = False,
 ) -> Scan:
     """Run the full pipeline and persist a complete Scan with FoodItems.
 
     Services are injectable for testing; defaults are constructed from settings
-    (``premium=True`` selects the premium vision model when configured). The raw
-    model output is kept only when ``store_raw_response`` is set. On any
-    pipeline failure the scan is persisted with ``status=failed`` and the error
-    re-raised.
+    (paid users get the premium vision model when configured). The raw model
+    output is kept only when ``store_raw_response`` is set. Raises
+    :class:`ForbiddenError` when the daily cap is used up. On any pipeline
+    failure the scan is marked ``failed`` and the error re-raised.
     """
-    vision = vision_service or VisionService.for_tier(premium)
-    nutrition = nutrition_service or NutritionService()
-
-    image_bytes, mime_type = optimize_for_vision(image_bytes, mime_type)
-
-    scan = Scan(
-        user_id=user_id,
-        image_url=image_url,
-        vision_model=vision.model,
-        status=ScanStatus.processing,
-    )
-    db.add(scan)
-    db.flush()  # assign scan.id without committing yet.
+    scan, vision = _reserve_scan(db, user_id, image_url, vision_service)
+    scan_id = scan.id
 
     try:
+        nutrition = nutrition_service or NutritionService()
+        image_bytes, mime_type = optimize_for_vision(image_bytes, mime_type)
         foods: list[IdentifiedFood] = await vision.identify_foods(
             image_bytes, mime_type=mime_type
         )
@@ -120,17 +112,41 @@ async def create_scan(
         return scan
     except Exception:
         db.rollback()
-        # Persist a failed marker so the user/audit trail sees the attempt.
-        failed = Scan(
-            user_id=user_id,
-            image_url=image_url,
-            vision_model=vision.model,
-            status=ScanStatus.failed,
+        # Keep the attempt for the audit trail; failed scans are not counted.
+        db.query(Scan).filter(Scan.id == scan_id).update(
+            {Scan.status: ScanStatus.failed}
         )
-        db.add(failed)
         db.commit()
         logger.exception("Scan pipeline failed for user id=%s", user_id)
         raise
+
+
+def _reserve_scan(
+    db: Session,
+    user_id: int,
+    image_url: str | None,
+    vision_service: VisionService | None,
+) -> tuple[Scan, VisionService]:
+    """Check the quota and save a ``processing`` scan in one transaction.
+
+    Committing before the slow vision call makes the scan visible to parallel
+    requests, so they cannot all pass the same check.
+    """
+    try:
+        quota = quota_service.enforce_scan_cap(db, user_id)
+        vision = vision_service or VisionService.for_tier(quota.unlimited)
+        scan = Scan(
+            user_id=user_id,
+            image_url=image_url,
+            vision_model=vision.model,
+            status=ScanStatus.processing,
+        )
+        db.add(scan)
+        db.commit()
+    except Exception:
+        db.rollback()  # release the lock now, not when the request ends.
+        raise
+    return scan, vision
 
 
 async def _lookup_macros(
@@ -300,10 +316,7 @@ def _apply_totals(scan: Scan, items: list[FoodItem]) -> None:
 
 def _scan_day(scan: Scan) -> date:
     """Return the UTC calendar day a scan belongs to."""
-    created = scan.created_at or datetime.now(timezone.utc)
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    return created.astimezone(timezone.utc).date()
+    return utc_day(scan.created_at or datetime.now(timezone.utc))
 
 
 def _get_daily_log(db: Session, user_id: int, day: date) -> DailyLog | None:

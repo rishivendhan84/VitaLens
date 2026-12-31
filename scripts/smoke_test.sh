@@ -46,4 +46,17 @@ expect "scan without consent" 403 'CONSENT_REQUIRED' \
 
 expect "give consent" 200 '"data_processing_opt_in":true' -H "$auth" -H "$json" \
   -d '{"data_processing_opt_in":true,"model_training_opt_in":false}' "$base/consent/"
+
+expect "scan list" 200 '"items":[' -H "$auth" "$base/api/scans"
+expect "diary range" 200 '"days":[' -H "$auth" \
+  "$base/api/diary/range?start=2026-01-01&end=2026-01-31"
+
+# Password guessing is stopped, and a made-up forwarding header does not help.
+bad='{"email":"smoke@example.com","password":"wrong-password"}'
+for n in $(seq 1 12); do
+  code="$(curl -sS -o "$tmp/body" -w '%{http_code}' -H "$json" \
+    -H "X-Forwarded-For: 203.0.113.$n" -d "$bad" "$base/auth/login")"
+done
+[ "$code" = 429 ] || fail "repeated bad logins returned $code, expected 429"
+echo "ok: login limit"
 echo "All smoke checks passed"

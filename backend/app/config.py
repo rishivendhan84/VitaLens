@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     # --- Tier limits ---
     FREE_TIER_DAILY_SCAN_CAP: int = 3
 
+    # --- Rate limits (auth per IP, scans per user) ---
+    RATE_LIMIT_LOGIN: str = "10/minute"
+    RATE_LIMIT_REGISTER: str = "5/minute"
+    RATE_LIMIT_REFRESH: str = "30/minute"
+    RATE_LIMIT_SCAN: str = "10/minute"
+    RATE_LIMIT_STORAGE_URI: str = "memory://"  # redis://... for several workers
+
     # --- CORS ---
     ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:5173"]
 

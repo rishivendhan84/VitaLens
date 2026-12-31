@@ -122,8 +122,24 @@ export interface AuthTokens {
 }
 
 export interface ScanQuota {
-  used: number;
-  cap: number;
-  remaining: number;
   tier: SubscriptionTier;
+  used_today: number;
+  daily_cap: number | null; // null = unlimited (paid)
+  remaining: number | null; // null = unlimited (paid)
+  unlimited: boolean;
+}
+
+// `GET /api/scans`
+export interface ScanPage {
+  items: Scan[];
+  total: number;
+  skip: number;
+  limit: number;
+}
+
+// `GET /api/diary/range`
+export interface DiaryRange {
+  start: string;
+  end: string;
+  days: DiaryDay[];
 }

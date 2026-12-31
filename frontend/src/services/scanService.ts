@@ -12,7 +12,7 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios';
-import type { AuthTokens, PortionMultiplier, Scan, ScanQuota } from '../types';
+import type { AuthTokens, PortionMultiplier, Scan, ScanPage, ScanQuota } from '../types';
 
 const ROOT_URL = `${import.meta.env.VITE_API_URL}`;
 
@@ -83,8 +83,8 @@ async function uploadScan(file: File): Promise<Scan> {
 
 /** List the authenticated user's scans (most recent first, server-paginated). */
 async function listScans(): Promise<Scan[]> {
-  const { data } = await scanApi.get<Scan[]>('/api/scans');
-  return data;
+  const { data } = await scanApi.get<ScanPage>('/api/scans');
+  return data.items;
 }
 
 /** Fetch a single scan with its food items. */

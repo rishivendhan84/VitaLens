@@ -12,7 +12,7 @@ from typing import Generator
 
 from fastapi import Depends
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.auth.jwt import verify_token
 from app.database import SessionLocal
@@ -58,7 +58,13 @@ async def get_current_user(
     except (TypeError, ValueError):
         raise UnauthorizedError("Invalid token subject")
 
-    user = db.query(User).filter(User.id == user_id).first()
+    # Loaded together because /auth/me returns both with the user.
+    user = (
+        db.query(User)
+        .options(joinedload(User.subscription), joinedload(User.consent))
+        .filter(User.id == user_id)
+        .one_or_none()
+    )
     if user is None or not user.is_active:
         raise UnauthorizedError("User not found or inactive")
 

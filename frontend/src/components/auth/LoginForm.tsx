@@ -12,6 +12,9 @@ function extractErrorMessage(error: unknown): string {
     if (detail?.detail) {
       return detail.detail;
     }
+    if (error.response?.status === 429) {
+      return 'Too many sign-in attempts. Please wait a minute and try again.';
+    }
     return error.response?.status === 401
       ? 'Invalid email or password.'
       : 'Unable to sign in. Please try again.';

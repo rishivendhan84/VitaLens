@@ -28,11 +28,14 @@ services:
     environment:
       # Override host so the app reaches the postgres service inside the network
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-vitalens}
+      # Take the visitor's IP from nginx. Safe because port 8000 is only open to
+      # this machine, so outside requests always come through nginx.
+      FORWARDED_ALLOW_IPS: "*"
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
       interval: 30s

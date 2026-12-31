@@ -8,6 +8,7 @@ import { GradientButton } from '../components/ui/GradientButton';
 import { ImageUploader } from '../components/scan/ImageUploader';
 import { ScanProgress } from '../components/scan/ScanProgress';
 import { useQuota, useUploadScan } from '../hooks/useScans';
+import { isQuotaExhausted, quotaLabel } from '../lib/quota';
 
 /** True when the backend refused the scan because consent is missing. */
 function isConsentError(error: unknown): boolean {
@@ -26,7 +27,7 @@ export function ScanPage() {
   const [file, setFile] = useState<File | null>(null);
 
   const quota = quotaQuery.data;
-  const quotaExhausted = quota ? quota.remaining <= 0 : false;
+  const quotaExhausted = quota ? isQuotaExhausted(quota) : false;
   const isUploading = uploadScan.isPending;
 
   const handleScan = (): void => {
@@ -61,7 +62,7 @@ export function ScanPage() {
                     : 'bg-purple-100 text-purple-700',
                 ].join(' ')}
               >
-                {quota.remaining}/{quota.cap} scans left
+                {quotaLabel(quota)}
               </span>
             )}
           </div>

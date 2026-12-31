@@ -119,3 +119,22 @@ def test_me_authorized(client: TestClient, auth_headers) -> None:
     body = resp.json()
     assert body["email"] == TEST_USER_EMAIL
     assert body["tier"] == "free"
+
+
+def test_me_uses_one_query(client, auth_headers, db) -> None:
+    """Subscription and consent load together with the user."""
+    from sqlalchemy import event
+
+    db.expunge_all()
+    statements: list[str] = []
+
+    def _record(conn, cursor, statement, *args):  # noqa: ANN001
+        statements.append(statement)
+
+    bind = db.get_bind()
+    event.listen(bind, "before_cursor_execute", _record)
+    try:
+        assert client.get("/auth/me", headers=auth_headers).status_code == 200
+    finally:
+        event.remove(bind, "before_cursor_execute", _record)
+    assert len(statements) == 1, statements

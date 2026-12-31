@@ -59,31 +59,43 @@ The whole app is non-functional under the shipped Docker default. Locally it hap
 ## HIGH
 
 ### H1. No rate limiting anywhere — login brute-force, scan-cap abuse, webhook flooding
+> **Fixed:** Login, sign-up and token refresh are limited per IP, and scans per user. The Stripe webhook is not limited: it checks a signature first, and a refused event could delay an upgrade.
+
 **Files:** `backend/app/main.py` (no middleware), `routers/auth.py:61` (`/login`), `routers/scans.py:33`
 There is no `slowapi`/Limiter or any throttling. `/auth/login` accepts unlimited password attempts (credential stuffing on health accounts). `/api/scans` and `/api/billing/webhook` are unthrottled. For a health-data app this is an OWASP A07 (auth failures) gap.
 **Fix:** Add `slowapi` with per-IP limits on `/auth/login`, `/auth/register`, `/auth/refresh`, and a per-user limit on `/api/scans`.
 
 ### H2. Scan-cap bypass via race condition (TOCTOU)
+> **Fixed:** A scan is saved as in progress, under a per-user lock, before the vision call. A PostgreSQL test runs parallel requests.
+
 **Files:** `backend/app/routers/scans.py:41`, `backend/app/services/quota_service.py:53-64,93-111`
 `enforce_scan_cap` does a `COUNT` then the pipeline inserts later, with no lock or unique constraint. Concurrent requests all read `used=2` (cap 3), all pass, and all insert — a free user can exceed the daily cap by firing parallel uploads. Each bypass is a real paid-LLM cost.
 **Fix:** Enforce atomically: insert the scan row first inside a transaction and re-check the count with `SELECT ... FOR UPDATE` on a per-user/day quota row, or add a counter row with a DB-level check. At minimum, count within the same transaction that inserts the scan.
 
 ### H3. Failed scans are counted against the daily cap, enabling self-inflicted lockout and cost leakage
+> **Fixed:** Only finished and in-progress scans count. An interrupted scan stops counting after 10 minutes.
+
 **File:** `backend/app/services/scan_service.py:106-118`, `quota_service.py:53-64`
 On pipeline failure, a `Scan(status=failed)` row is committed (`scan_service.py:108-116`). `count_scans_today` counts **all** scans regardless of status (no `status` filter), so failed scans consume quota. A user whose vision provider errors 3x is locked out for the day despite no successful scan. Also note the quota count ignores `status`, while DailyLog only counts `complete` — inconsistent accounting.
 **Fix:** Filter `count_scans_today` to `status == complete` (and/or `processing`), excluding `failed`.
 
 ### H4. `/auth/me` lazy-loads subscription + consent (N+1) on every authenticated page load
+> **Fixed:** The user, subscription and consent load in one query.
+
 **Files:** `backend/app/routers/auth.py:32-44`, `dependencies.py:61`, `models/user.py:32-43`
 `get_current_user` loads the `User` only; `_to_user_response` then touches `user.subscription` (lazy) and `user.consent` (lazy), firing 2 extra queries per `/auth/me` call. `/auth/me` is hit on every app load and after every token refresh. Quota checks separately re-query `Subscription` (`quota_service.py:45-50`).
 **Fix:** Eager-load in `get_current_user` with `joinedload(User.subscription)` and `joinedload(User.consent)` (or `selectinload`) for the `/me` path, or add a dedicated query that joins all three.
 
 ### H5. Diary `get_day` / `get_range` casts `created_at` to Date — non-sargable, ignores the index
+> **Fixed:** The diary uses UTC time bounds, with an index on user and creation time (run `alembic upgrade head`).
+
 **File:** `backend/app/services/diary_service.py:39-47,139-148`
 `cast(Scan.created_at, Date) == day` and `>= start` prevent use of the `ix_scans_user_id` + timestamp index for the range; Postgres cannot use a plain b-tree index on `created_at` when wrapped in `cast(...)`. As scan volume grows this becomes a full scan per diary view. The quota service already uses range bounds (`>= start, <= end`) correctly — diary should too.
 **Fix:** Use half-open datetime bounds (`Scan.created_at >= day_start AND < next_day_start`) like `quota_service._utc_day_bounds`, OR add a functional index `CREATE INDEX ON scans ((created_at::date), user_id)`. Also add a composite index `(user_id, created_at)`.
 
 ### H6. Frontend/back-end response-shape mismatches — list & range views will break at runtime
+> **Fixed:** The scan list, diary range and scan quota types match the API, with tests. The quota mismatch also blocked paid users from scanning.
+
 **Files:** `frontend/src/services/scanService.ts:85-88`, `diaryService.ts:89-94` vs `backend/app/routers/scans.py:62-76`, `diary.py:37-45`
 - `listScans` types the response as `Scan[]` and returns `data` directly, but the backend returns `ScanListResponse` = `{items, total, skip, limit}`. `data.map(...)` downstream will fail / render nothing.
 - `getRange` expects `DiaryDaySummary[]` but the backend returns `DiaryRangeResponse` = `{start, end, days}`.

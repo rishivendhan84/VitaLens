@@ -11,9 +11,11 @@ import logging
 from fastapi import APIRouter, Depends, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.dependencies import get_current_user, get_db
 from app.exceptions import ValidationError
 from app.models.user import User
+from app.rate_limit import limit_by_user
 from app.schemas.scan import (
     PortionUpdateRequest,
     QuotaResponse,
@@ -30,20 +32,21 @@ _ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB.
 
 
-@router.post("", response_model=ScanResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ScanResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_by_user("scan", settings.RATE_LIMIT_SCAN))],
+)
 async def create_scan(
     image: UploadFile,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScanResponse:
-    """Check consent and quota, run the pipeline, return the scan."""
+    """Check consent and the photo, then run the pipeline within the quota."""
     # The photo goes to a third-party vision provider, so nothing is read or
     # sent until the user has opted in to data processing.
     consent = consent_service.require_data_processing(db, current_user.id)
-
-    # Enforce the free-tier daily cap before any (paid) vision call. The
-    # returned status also tells us the tier, which picks the vision model.
-    quota = quota_service.enforce_scan_cap(db, current_user.id)
 
     content_type = image.content_type or "application/octet-stream"
     if content_type not in _ALLOWED_IMAGE_TYPES:
@@ -60,7 +63,6 @@ async def create_scan(
         user_id=current_user.id,
         image_bytes=image_bytes,
         mime_type=content_type,
-        premium=quota.unlimited,
         store_raw_response=consent.model_training_opt_in,
     )
     return scan_service.to_response(scan)
